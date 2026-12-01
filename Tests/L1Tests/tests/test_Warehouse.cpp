@@ -509,7 +509,7 @@ TEST_F(WarehouseInitializedTest, Security_InternalResetRejectsUntrustedFiles)
 TEST_F(WarehouseInitializedTest, Security_InternalResetProdGuardFailsClosed)
 {
     EXPECT_CALL(*p_wrapsImplMock, v_secure_system(::testing::_, ::testing::_)).Times(0);
-    for (const std::string& image : std::vector<std::string>{"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n", std::string("imagename:DEV\0X\n", 16), "imagename:DEV IMAGE\n", "imagename:DEV;x\n"}) {
+    for (const std::string& image : std::vector<std::string>{"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n", std::string("imagename:DEV\0X\n", 16), "imagename:DEV IMAGE\n", "imagename:DEV;x\n", "imagename:DEV\xC3\xA9\n"}) {
         securityFiles.setVersion(image);
         EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("internalReset"), _T("{}"), response));
         EXPECT_THAT(response, ::testing::HasSubstr("\"success\":false"));

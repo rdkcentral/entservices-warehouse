@@ -184,7 +184,7 @@ namespace WPEFramework
             value = value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
             // Accept only a plain identifier; anything else cannot be positively classified.
             for (const char c : value)
-                if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != '.' && c != '+') return false;
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) && c != '_' && c != '-' && c != '.' && c != '+') return false;
             std::transform(value.begin(), value.end(), value.begin(),
                            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
             isProd = value.find("PROD") != std::string::npos;
