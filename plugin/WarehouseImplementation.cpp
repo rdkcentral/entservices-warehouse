@@ -105,7 +105,7 @@ namespace WPEFramework
     {
         // Opens once with no symlink following, then validates the opened descriptor:
         // regular file, trusted owner, and none of the forbidden permission bits.
-        static int openTrustedFile(const char* path, mode_t forbiddenBits, const char* testUidEnv)
+        static int openTrustedFile(const char* path, mode_t requiredBits, mode_t forbiddenBits, const char* testUidEnv)
         {
 #ifdef WAREHOUSE_SECURITY_TEST_PATHS
             // Test builds run unprivileged: trust the runner's uid unless a test overrides it.
@@ -119,7 +119,7 @@ namespace WPEFramework
             if (fd < 0) return -1;
             struct stat info;
             if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != trustedUid
-                || (info.st_mode & forbiddenBits) != 0)
+                || (info.st_mode & requiredBits) != requiredBits || (info.st_mode & forbiddenBits) != 0)
             {
                 close(fd);
                 return -1;
@@ -127,9 +127,9 @@ namespace WPEFramework
             return fd;
         }
 
-        static bool readTrustedFile(const char* path, mode_t forbiddenBits, const char* testUidEnv, size_t limit, std::string& out)
+        static bool readTrustedFile(const char* path, mode_t requiredBits, mode_t forbiddenBits, const char* testUidEnv, size_t limit, std::string& out)
         {
-            const int fd = openTrustedFile(path, forbiddenBits, testUidEnv);
+            const int fd = openTrustedFile(path, requiredBits, forbiddenBits, testUidEnv);
             if (fd < 0) return false;
             out.clear();
             char buf[256];
@@ -149,7 +149,7 @@ namespace WPEFramework
 #endif
             std::string content;
             // Owner-read only; anything else (group/other access, write, exec) is untrusted.
-            if (!readTrustedFile(path, 07777 & ~S_IRUSR, "WAREHOUSE_TEST_TRUSTED_UID", 4096, content)) return false;
+            if (!readTrustedFile(path, S_IRUSR, 07777 & ~S_IRUSR, "WAREHOUSE_TEST_TRUSTED_UID", 4096, content)) return false;
             passphrase = content.substr(0, content.find('\n'));
             /* Strip trailing whitespace/newline */
             while (!passphrase.empty() &&
@@ -169,7 +169,7 @@ namespace WPEFramework
 #endif
             std::string content;
             // Metadata must not be writable by anyone but its trusted owner.
-            if (!readTrustedFile(path, S_IWGRP | S_IWOTH, "WAREHOUSE_TEST_VERSION_TRUSTED_UID", 65536, content)) return false;
+            if (!readTrustedFile(path, 0, S_IWGRP | S_IWOTH, "WAREHOUSE_TEST_VERSION_TRUSTED_UID", 65536, content)) return false;
             std::istringstream stream(content);
             std::string line, value;
             int entries = 0;
@@ -179,7 +179,12 @@ namespace WPEFramework
                 ++entries;
                 value = line.substr(10);
             }
-            if (entries != 1 || value.find_first_not_of(" \t\r") == std::string::npos) return false;
+            const size_t first = value.find_first_not_of(" \t\r");
+            if (entries != 1 || first == std::string::npos) return false;
+            value = value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+            // Accept only a plain identifier; anything else cannot be positively classified.
+            for (const char c : value)
+                if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != '.' && c != '+') return false;
             std::transform(value.begin(), value.end(), value.begin(),
                            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
             isProd = value.find("PROD") != std::string::npos;

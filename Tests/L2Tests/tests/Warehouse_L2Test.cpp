@@ -1214,7 +1214,7 @@ TEST_F(Warehouse_L2Test, Security_InternalResetUntrustedFileAndProdGuard)
         EXPECT_THAT(result["error"].String(), ::testing::HasSubstr(error));
     };
     { std::ofstream file(securityFiles.passphrase); file << "secret\n"; }
-    for (const mode_t mode : {0600, 0440, 0404, 0500, 0444}) {
+    for (const mode_t mode : {0000, 0600, 0440, 0404, 0500, 0444}) {
         ASSERT_EQ(0, chmod(securityFiles.passphrase.c_str(), mode));
         reject("passphrase configuration unavailable");
     }
@@ -1228,7 +1228,7 @@ TEST_F(Warehouse_L2Test, Security_InternalResetUntrustedFileAndProdGuard)
     ASSERT_EQ(0, std::remove(securityFiles.passphrase.c_str()));
     ASSERT_EQ(0, mkfifo(securityFiles.passphrase.c_str(), 0400));
     reject("passphrase configuration unavailable");
-    for (const std::string image : {"", "other:value\n", "imagename: \n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
+    for (const std::string& image : std::vector<std::string>{"", "other:value\n", "imagename: \n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n", std::string("imagename:DEV\0X\n", 16), "imagename:DEV IMAGE\n", "imagename:DEV;x\n"}) {
         securityFiles.setVersion(image);
         reject("PROD status cannot be verified");
     }

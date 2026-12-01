@@ -490,7 +490,7 @@ TEST_F(WarehouseInitializedTest, Security_InternalResetRejectsUntrustedFiles)
         EXPECT_THAT(response, ::testing::HasSubstr("passphrase configuration unavailable"));
     };
     { std::ofstream file(securityFiles.passphrase); file << "secret\n"; }
-    for (const mode_t mode : {0600, 0440, 0404, 0500, 0444}) {
+    for (const mode_t mode : {0000, 0600, 0440, 0404, 0500, 0444}) {
         ASSERT_EQ(0, chmod(securityFiles.passphrase.c_str(), mode));
         reject();
     }
@@ -509,7 +509,7 @@ TEST_F(WarehouseInitializedTest, Security_InternalResetRejectsUntrustedFiles)
 TEST_F(WarehouseInitializedTest, Security_InternalResetProdGuardFailsClosed)
 {
     EXPECT_CALL(*p_wrapsImplMock, v_secure_system(::testing::_, ::testing::_)).Times(0);
-    for (const std::string image : {"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
+    for (const std::string& image : std::vector<std::string>{"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n", std::string("imagename:DEV\0X\n", 16), "imagename:DEV IMAGE\n", "imagename:DEV;x\n"}) {
         securityFiles.setVersion(image);
         EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("internalReset"), _T("{}"), response));
         EXPECT_THAT(response, ::testing::HasSubstr("\"success\":false"));
