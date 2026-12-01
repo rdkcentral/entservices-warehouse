@@ -31,6 +31,7 @@ public:
 
     void setVersion(const std::string& value)
     {
+        chmod(version.c_str(), 0600);
         std::ofstream file(version);
         file << value;
     }
