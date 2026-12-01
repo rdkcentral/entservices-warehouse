@@ -1228,12 +1228,14 @@ TEST_F(Warehouse_L2Test, Security_InternalResetUntrustedFileAndProdGuard)
     ASSERT_EQ(0, std::remove(securityFiles.passphrase.c_str()));
     ASSERT_EQ(0, mkfifo(securityFiles.passphrase.c_str(), 0400));
     reject("passphrase configuration unavailable");
-    for (const std::string image : {"", "other:value\n", "imagename: \n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
+    for (const std::string image : {"", "other:value\n", "imagename: \n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
         securityFiles.setVersion(image);
         reject("PROD status cannot be verified");
     }
-    securityFiles.setVersion("imagename:WAREHOUSE_PROD\n");
-    reject("version is PROD");
+    for (const std::string image : {"imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n"}) {
+        securityFiles.setVersion(image);
+        reject("version is PROD");
+    }
     securityFiles.setVersion("imagename:DEV\n");
     chmod(securityFiles.version.c_str(), 0666);
     reject("PROD status cannot be verified");
