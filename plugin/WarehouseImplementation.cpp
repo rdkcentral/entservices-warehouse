@@ -21,6 +21,10 @@
 
 #include <algorithm>
 #include <fstream>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdlib>
 #include "secure_wrapper.h"
 #include <regex.h>
 #include <regex>
@@ -54,6 +58,8 @@
 #define FRONT_PANEL_INPROGRESS 1
 #define FRONT_PANEL_FAILED 3
 #define FRONT_PANEL_INTERVAL 5000
+
+#define WAREHOUSE_PASSPHRASE_FILE "/opt/secure/warehouse_passphrase"
 
 static const char WAREHOUSE_RESET_FLAG_FILE[] = "/opt/.rebootFlag";
 static const int READ_BUFFER_SZ = 1024;
@@ -97,6 +103,103 @@ namespace WPEFramework
 {
     namespace Plugin
     {
+        // Opens once with no symlink following, then validates the opened descriptor:
+        // regular file, trusted owner, and none of the forbidden permission bits.
+        static int openTrustedFile(const char* path, mode_t requiredBits, mode_t forbiddenBits, const char* testUidEnv)
+        {
+#ifdef WAREHOUSE_SECURITY_TEST_PATHS
+            // Test builds run unprivileged: trust the runner's uid unless a test overrides it.
+            const char* uidOverride = std::getenv(testUidEnv);
+            const uid_t trustedUid = uidOverride ? static_cast<uid_t>(std::strtoul(uidOverride, nullptr, 10)) : geteuid();
+#else
+            const uid_t trustedUid = 0;
+#endif
+            if (!path) return -1;
+            const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) return -1;
+            struct stat info;
+            if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != trustedUid
+                || (info.st_mode & requiredBits) != requiredBits || (info.st_mode & forbiddenBits) != 0)
+            {
+                close(fd);
+                return -1;
+            }
+            return fd;
+        }
+
+        static bool readTrustedFile(const char* path, mode_t requiredBits, mode_t forbiddenBits, const char* testUidEnv, size_t limit, std::string& out)
+        {
+            const int fd = openTrustedFile(path, requiredBits, forbiddenBits, testUidEnv);
+            if (fd < 0) return false;
+            out.clear();
+            char buf[256];
+            ssize_t count;
+            while ((count = read(fd, buf, sizeof(buf))) > 0 && out.size() <= limit)
+                out.append(buf, static_cast<size_t>(count));
+            close(fd);
+            return count == 0 && out.size() <= limit;
+        }
+
+        static bool readPassphraseFromFile(std::string& passphrase)
+        {
+            const char* path = WAREHOUSE_PASSPHRASE_FILE;
+#ifdef WAREHOUSE_SECURITY_TEST_PATHS
+            // Compiled only into test builds; never accept path overrides on devices.
+            path = std::getenv("WAREHOUSE_TEST_PASSPHRASE_FILE");
+#endif
+            std::string content;
+            // Owner-read only; anything else (group/other access, write, exec) is untrusted.
+            if (!readTrustedFile(path, S_IRUSR, 07777 & ~S_IRUSR, "WAREHOUSE_TEST_TRUSTED_UID", 4096, content)) return false;
+            passphrase = content.substr(0, content.find('\n'));
+            /* Strip trailing whitespace/newline */
+            while (!passphrase.empty() &&
+                   (passphrase.back() == '\r' || passphrase.back() == ' ' || passphrase.back() == '\t'))
+            {
+                passphrase.pop_back();
+            }
+            return !passphrase.empty();
+        }
+
+        // Fails closed unless exactly one imagename entry is present and non-empty.
+        static bool readImageIsProd(bool& isProd)
+        {
+            const char* path = VERSION_FILE_NAME;
+#ifdef WAREHOUSE_SECURITY_TEST_PATHS
+            path = std::getenv("WAREHOUSE_TEST_VERSION_FILE");
+#endif
+            std::string content;
+            // Metadata must not be writable by anyone but its trusted owner.
+            if (!readTrustedFile(path, 0, S_IWGRP | S_IWOTH, "WAREHOUSE_TEST_VERSION_TRUSTED_UID", 65536, content)) return false;
+            std::istringstream stream(content);
+            std::string line, value;
+            int entries = 0;
+            while (std::getline(stream, line))
+            {
+                if (line.compare(0, 10, "imagename:") != 0) continue;
+                ++entries;
+                value = line.substr(10);
+            }
+            const size_t first = value.find_first_not_of(" \t\r");
+            if (entries != 1 || first == std::string::npos) return false;
+            value = value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+            // Accept only a plain identifier; anything else cannot be positively classified.
+            for (const char c : value)
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) && c != '_' && c != '-' && c != '.' && c != '+') return false;
+            std::transform(value.begin(), value.end(), value.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            isProd = value.find("PROD") != std::string::npos;
+            return true;
+        }
+
+        static bool secretEquals(const std::string& a, const std::string& b)
+        {
+            unsigned char diff = a.size() == b.size() ? 0 : 1;
+            const size_t n = std::max(a.size(), b.size());
+            for (size_t i = 0; i < n; ++i)
+                diff |= static_cast<unsigned char>((i < a.size() ? a[i] : 0) ^ (i < b.size() ? b[i] : 0));
+            return diff == 0;
+        }
+
         SERVICE_REGISTRATION(WarehouseImplementation, 1, 0);
         WarehouseImplementation* WarehouseImplementation::_instance = nullptr;
     
@@ -287,53 +390,61 @@ namespace WPEFramework
         Core::hresult WarehouseImplementation::InternalReset(const string& passPhrase, WarehouseSuccessErr& successErr)
         {
             LOGINFO("");
-            bool isProd = false;
 
-            if (passPhrase.empty() || passPhrase != "FOR TEST PURPOSES ONLY")
+            /* SECURITY: check PROD status first — PROD builds must never allow
+             * internalReset regardless of passphrase */
+            bool isProd = true;
+            const bool imageVerified = readImageIsProd(isProd);
+
+            if (!imageVerified)
+            {
+                successErr.success = false;
+                successErr.error = "PROD status cannot be verified; operation rejected";
+                return Core::ERROR_NONE;
+            }
+
+            if (isProd)
+            {
+                LOGWARN("InternalReset rejected: PROD build");
+                successErr.success = false;
+                successErr.error = "version is PROD";
+                return Core::ERROR_NONE;
+            }
+
+            /* SECURITY: read the expected passphrase from a restricted file
+             * instead of comparing against a hardcoded string compiled into
+             * the binary.  The file (/opt/secure/warehouse_passphrase) must
+             * be provisioned by the platform with appropriate permissions
+             * (e.g. root-read-only). If the file is absent or empty the
+             * operation is unconditionally rejected. */
+            std::string expectedPassphrase;
+            if (!readPassphraseFromFile(expectedPassphrase))
+            {
+                LOGERR("InternalReset rejected: passphrase configuration unavailable");
+                successErr.success = false;
+                successErr.error = "passphrase configuration unavailable";
+                return Core::ERROR_NONE;
+            }
+
+            if (passPhrase.empty() || !secretEquals(passPhrase, expectedPassphrase))
             {
                 successErr.success = false;
                 successErr.error = "incorrect pass phrase";
                 return Core::ERROR_NONE;
             }
 
-            if (0 == access(VERSION_FILE_NAME, R_OK))
-            {
-                std::ifstream file(VERSION_FILE_NAME);
-
-                LOGWARN("%s: attempt to open file '%s' for read mode with result %s", __FUNCTION__
-                        , VERSION_FILE_NAME, file.good() ? "sucess" : "failure");
-
-                std::string line;
-                while(std::getline(file, line))
-                {
-                    if (line.find("imagename:") != std::string::npos)
-                    {
-                        isProd = line.find("PROD") != std::string::npos;
-                        break;
-                    }
-                }
-            }
-
-            if (isProd)
-            {
-                successErr.success = false;
-                successErr.error = "version is PROD";
-            }
-            else
-            {
 #if defined(USE_IARMBUS) || defined(USE_IARM_BUS)
-                std::string error = "";
-                int return_value = v_secure_system("rm -rf /opt/drm /opt/www/whitebox /opt/www/authService && /rebootNow.sh -s WarehouseService &");
-                bool ok = return_value == 0;
-                successErr.success = ok;
-                if (!ok)
-                    // Coverity Fix: ID 68 - COPY_INSTEAD_OF_MOVE: Use std::move for assignment
-                    successErr.error = std::move(error);
+            std::string error = "";
+            int return_value = v_secure_system("rm -rf /opt/drm /opt/www/whitebox /opt/www/authService && /rebootNow.sh -s WarehouseService &");
+            bool ok = return_value == 0;
+            successErr.success = ok;
+            if (!ok)
+                // Coverity Fix: ID 68 - COPY_INSTEAD_OF_MOVE: Use std::move for assignment
+                successErr.error = std::move(error);
 #else
-                response[PARAM_SUCCESS] = false;
-                successErr.error = "No IARMBUS";
+            successErr.success = false;
+            successErr.error = "No IARMBUS";
 #endif
-            }
             return Core::ERROR_NONE;
         }
         
