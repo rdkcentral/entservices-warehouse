@@ -50,5 +50,6 @@ public:
         unsetenv("WAREHOUSE_TEST_PASSPHRASE_FILE");
         unsetenv("WAREHOUSE_TEST_VERSION_FILE");
         unsetenv("WAREHOUSE_TEST_TRUSTED_UID");
+        unsetenv("WAREHOUSE_TEST_VERSION_TRUSTED_UID");
     }
 };

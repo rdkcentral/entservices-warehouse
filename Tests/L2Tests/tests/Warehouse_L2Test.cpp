@@ -1228,12 +1228,25 @@ TEST_F(Warehouse_L2Test, Security_InternalResetUntrustedFileAndProdGuard)
     ASSERT_EQ(0, std::remove(securityFiles.passphrase.c_str()));
     ASSERT_EQ(0, mkfifo(securityFiles.passphrase.c_str(), 0400));
     reject("passphrase configuration unavailable");
-    for (const std::string image : {"", "other:value\n", "imagename: \n"}) {
+    for (const std::string image : {"", "other:value\n", "imagename: \n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
         securityFiles.setVersion(image);
         reject("PROD status cannot be verified");
     }
     securityFiles.setVersion("imagename:WAREHOUSE_PROD\n");
     reject("version is PROD");
+    securityFiles.setVersion("imagename:DEV\n");
+    chmod(securityFiles.version.c_str(), 0666);
+    reject("PROD status cannot be verified");
+    securityFiles.setVersion("imagename:DEV\n");
+    setenv("WAREHOUSE_TEST_VERSION_TRUSTED_UID", std::to_string(geteuid() + 1).c_str(), 1);
+    reject("PROD status cannot be verified");
+    unsetenv("WAREHOUSE_TEST_VERSION_TRUSTED_UID");
+    const std::string realVersion = securityFiles.directory + "/real_version";
+    { std::ofstream file(realVersion); file << "imagename:DEV\n"; }
+    ASSERT_EQ(0, std::remove(securityFiles.version.c_str()));
+    ASSERT_EQ(0, symlink(realVersion.c_str(), securityFiles.version.c_str()));
+    reject("PROD status cannot be verified");
+    std::remove(realVersion.c_str());
     ASSERT_EQ(0, std::remove(securityFiles.version.c_str()));
     reject("PROD status cannot be verified");
 }

@@ -509,15 +509,31 @@ TEST_F(WarehouseInitializedTest, Security_InternalResetRejectsUntrustedFiles)
 TEST_F(WarehouseInitializedTest, Security_InternalResetProdGuardFailsClosed)
 {
     EXPECT_CALL(*p_wrapsImplMock, v_secure_system(::testing::_, ::testing::_)).Times(0);
-    for (const std::string image : {"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n"}) {
+    for (const std::string image : {"", "other:value\n", "imagename:   \n", "imagename:WAREHOUSE_PROD\n", "imagename:dev_prod\n", "imagename:DEV\nimagename:WAREHOUSE_PROD\n", "imagename:DEV\nimagename:DEV\n"}) {
         securityFiles.setVersion(image);
         EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("internalReset"), _T("{}"), response));
         EXPECT_THAT(response, ::testing::HasSubstr("\"success\":false"));
         EXPECT_THAT(response, ::testing::Not(::testing::HasSubstr("passphrase configuration unavailable")));
     }
+    const auto expectUnverified = [&]() {
+        EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("internalReset"), _T("{}"), response));
+        EXPECT_THAT(response, ::testing::HasSubstr("PROD status cannot be verified"));
+    };
+    securityFiles.setVersion("imagename:DEV\n");
+    chmod(securityFiles.version.c_str(), 0666);
+    expectUnverified();
+    securityFiles.setVersion("imagename:DEV\n");
+    setenv("WAREHOUSE_TEST_VERSION_TRUSTED_UID", std::to_string(geteuid() + 1).c_str(), 1);
+    expectUnverified();
+    unsetenv("WAREHOUSE_TEST_VERSION_TRUSTED_UID");
+    const std::string realVersion = securityFiles.directory + "/real_version";
+    { std::ofstream file(realVersion); file << "imagename:DEV\n"; }
     ASSERT_EQ(0, std::remove(securityFiles.version.c_str()));
-    EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("internalReset"), _T("{}"), response));
-    EXPECT_THAT(response, ::testing::HasSubstr("PROD status cannot be verified"));
+    ASSERT_EQ(0, symlink(realVersion.c_str(), securityFiles.version.c_str()));
+    expectUnverified();
+    std::remove(realVersion.c_str());
+    ASSERT_EQ(0, std::remove(securityFiles.version.c_str()));
+    expectUnverified();
 }
 
 extern "C" FILE* __real_popen(const char* command, const char* type);

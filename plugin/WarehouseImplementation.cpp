@@ -103,46 +103,96 @@ namespace WPEFramework
 {
     namespace Plugin
     {
+        // Opens once with no symlink following, then validates the opened descriptor:
+        // regular file, trusted owner, and none of the forbidden permission bits.
+        static int openTrustedFile(const char* path, mode_t forbiddenBits, const char* testUidEnv)
+        {
+#ifdef WAREHOUSE_SECURITY_TEST_PATHS
+            // Test builds run unprivileged: trust the runner's uid unless a test overrides it.
+            const char* uidOverride = std::getenv(testUidEnv);
+            const uid_t trustedUid = uidOverride ? static_cast<uid_t>(std::strtoul(uidOverride, nullptr, 10)) : geteuid();
+#else
+            const uid_t trustedUid = 0;
+#endif
+            if (!path) return -1;
+            const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) return -1;
+            struct stat info;
+            if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != trustedUid
+                || (info.st_mode & forbiddenBits) != 0)
+            {
+                close(fd);
+                return -1;
+            }
+            return fd;
+        }
+
+        static bool readTrustedFile(const char* path, mode_t forbiddenBits, const char* testUidEnv, size_t limit, std::string& out)
+        {
+            const int fd = openTrustedFile(path, forbiddenBits, testUidEnv);
+            if (fd < 0) return false;
+            out.clear();
+            char buf[256];
+            ssize_t count;
+            while ((count = read(fd, buf, sizeof(buf))) > 0 && out.size() <= limit)
+                out.append(buf, static_cast<size_t>(count));
+            close(fd);
+            return count == 0 && out.size() <= limit;
+        }
+
         static bool readPassphraseFromFile(std::string& passphrase)
         {
             const char* path = WAREHOUSE_PASSPHRASE_FILE;
 #ifdef WAREHOUSE_SECURITY_TEST_PATHS
             // Compiled only into test builds; never accept path overrides on devices.
             path = std::getenv("WAREHOUSE_TEST_PASSPHRASE_FILE");
-            if (!path) return false;
-            // Test builds run unprivileged: trust the runner's uid unless a test overrides it.
-            const char* uidOverride = std::getenv("WAREHOUSE_TEST_TRUSTED_UID");
-            const uid_t trustedUid = uidOverride ? static_cast<uid_t>(std::strtoul(uidOverride, nullptr, 10)) : geteuid();
-#else
-            const uid_t trustedUid = 0;
 #endif
-            // Validate the opened descriptor, not a path checked before opening:
-            // O_NOFOLLOW prevents symlinks and O_NONBLOCK avoids blocking on FIFOs.
-            const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-            if (fd < 0) return false;
-            struct stat info;
-            const bool trusted = fstat(fd, &info) == 0 && S_ISREG(info.st_mode)
-                && info.st_uid == trustedUid && (info.st_mode & 07777 & ~0400) == 0;
-            if (!trusted)
-            {
-                close(fd);
-                return false;
-            }
-            passphrase.clear();
-            char ch;
-            ssize_t count;
-            while ((count = read(fd, &ch, 1)) == 1 && ch != '\n' && passphrase.size() < 4096)
-                passphrase.push_back(ch);
-            close(fd);
-            if (count < 0 || passphrase.size() >= 4096) return false;
+            std::string content;
+            // Owner-read only; anything else (group/other access, write, exec) is untrusted.
+            if (!readTrustedFile(path, 07777 & ~S_IRUSR, "WAREHOUSE_TEST_TRUSTED_UID", 4096, content)) return false;
+            passphrase = content.substr(0, content.find('\n'));
             /* Strip trailing whitespace/newline */
             while (!passphrase.empty() &&
-                   (passphrase.back() == '\n' || passphrase.back() == '\r' ||
-                    passphrase.back() == ' '  || passphrase.back() == '\t'))
+                   (passphrase.back() == '\r' || passphrase.back() == ' ' || passphrase.back() == '\t'))
             {
                 passphrase.pop_back();
             }
             return !passphrase.empty();
+        }
+
+        // Fails closed unless exactly one imagename entry is present and non-empty.
+        static bool readImageIsProd(bool& isProd)
+        {
+            const char* path = VERSION_FILE_NAME;
+#ifdef WAREHOUSE_SECURITY_TEST_PATHS
+            path = std::getenv("WAREHOUSE_TEST_VERSION_FILE");
+#endif
+            std::string content;
+            // Metadata must not be writable by anyone but its trusted owner.
+            if (!readTrustedFile(path, S_IWGRP | S_IWOTH, "WAREHOUSE_TEST_VERSION_TRUSTED_UID", 65536, content)) return false;
+            std::istringstream stream(content);
+            std::string line, value;
+            int entries = 0;
+            while (std::getline(stream, line))
+            {
+                if (line.compare(0, 10, "imagename:") != 0) continue;
+                ++entries;
+                value = line.substr(10);
+            }
+            if (entries != 1 || value.find_first_not_of(" \t\r") == std::string::npos) return false;
+            std::transform(value.begin(), value.end(), value.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            isProd = value.find("PROD") != std::string::npos;
+            return true;
+        }
+
+        static bool secretEquals(const std::string& a, const std::string& b)
+        {
+            unsigned char diff = a.size() == b.size() ? 0 : 1;
+            const size_t n = std::max(a.size(), b.size());
+            for (size_t i = 0; i < n; ++i)
+                diff |= static_cast<unsigned char>((i < a.size() ? a[i] : 0) ^ (i < b.size() ? b[i] : 0));
+            return diff == 0;
         }
 
         SERVICE_REGISTRATION(WarehouseImplementation, 1, 0);
@@ -339,29 +389,7 @@ namespace WPEFramework
             /* SECURITY: check PROD status first — PROD builds must never allow
              * internalReset regardless of passphrase */
             bool isProd = true;
-            bool imageVerified = false;
-            const char* versionPath = VERSION_FILE_NAME;
-#ifdef WAREHOUSE_SECURITY_TEST_PATHS
-            versionPath = std::getenv("WAREHOUSE_TEST_VERSION_FILE");
-#endif
-            if (versionPath && 0 == access(versionPath, R_OK))
-            {
-                std::ifstream file(versionPath);
-
-                LOGWARN("%s: attempt to open file '%s' for read mode with result %s", __FUNCTION__
-                        , VERSION_FILE_NAME, file.good() ? "sucess" : "failure");
-
-                std::string line;
-                while(std::getline(file, line))
-                {
-                    if (line.compare(0, 10, "imagename:") == 0)
-                    {
-                        imageVerified = line.find_first_not_of(" \t\r", 10) != std::string::npos;
-                        isProd = line.find("PROD", 10) != std::string::npos;
-                        break;
-                    }
-                }
-            }
+            const bool imageVerified = readImageIsProd(isProd);
 
             if (!imageVerified)
             {
@@ -393,7 +421,7 @@ namespace WPEFramework
                 return Core::ERROR_NONE;
             }
 
-            if (passPhrase.empty() || passPhrase != expectedPassphrase)
+            if (passPhrase.empty() || !secretEquals(passPhrase, expectedPassphrase))
             {
                 successErr.success = false;
                 successErr.error = "incorrect pass phrase";
