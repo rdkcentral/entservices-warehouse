@@ -327,7 +327,7 @@ jobs:
           -DTHUNDER_VERSION_MINOR=4
           -DRDK_SERVICES_L1_TEST
           -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers
-          -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers/audiocapturemg
+          -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers/audiocapturemgr
           -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers/rdk/iarmbus
           -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers/rdk/iarmmgrs-hal
           -I$GITHUB_WORKSPACE/entservices-testframework/Tests/headers/ccec/drivers
