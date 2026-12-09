@@ -46,6 +46,15 @@ string(TOLOWER ${NAMESPACE} STORAGE_DIRECTORY)
 # for writing pc and config files
 include(CmakeHelperFunctions)
 
+# Test-only overrides are compiled out of production builds. Never enable these
+# options in a device image: they allow isolated temporary security fixtures.
+if(RDK_SERVICE_L2_TEST OR RDK_SERVICES_L1_TEST)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+        message(FATAL_ERROR "Test-only security overrides cannot be enabled in Release builds")
+    endif()
+    add_definitions(-DWAREHOUSE_SECURITY_TEST_PATHS)
+endif()
+
 if(RDK_SERVICE_L2_TEST)
     add_subdirectory(Tests/L2Tests)
 endif()
