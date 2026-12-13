@@ -105,7 +105,7 @@ jobs:
         with:
           repository: rdkcentral/entservices-testframework
           path: entservices-testframework
-          ref: 2.0.0
+          ref: 2.1.7
 
       - name: Checkout googletest
         if: steps.cache.outputs.cache-hit != 'true'
